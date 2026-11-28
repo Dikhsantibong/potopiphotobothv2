@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useRef, Suspense } from "react
 import { useRouter, useSearchParams } from "next/navigation";
 import QRCode from "react-qr-code";
 import localforage from "localforage";
+import { ORIGINAL_PATHS_KEY, readOriginalPaths, loadOriginalPhoto, isRejectedUpload } from "../components/originalPhotos";
 import { Mochiy_Pop_One } from "next/font/google";
 
 const mochiyPopOne = Mochiy_Pop_One({
@@ -346,13 +347,10 @@ function PrintContent() {
         setUploadProgress(0);
         const dbTxId = parseInt(storedTxDbId);
 
-        const formData = new FormData();
-        formData.append("transaction_id", dbTxId.toString());
-        formData.append("template_id", templateId);
-        formData.append("token_final_image", downloadToken);
-        formData.append("image", dataUrlToBlob(storedFinalImage), "final.jpg");
-
-        // ── Tambahkan Foto-Foto Per Frame ──
+        // ── Foto Per Frame ──
+        // Untuk tiap frame disiapkan dua versi: foto versi tampilan (perilaku
+        // lama, selalu ada sebagai cadangan) dan FILE ASLI kamera bila ada
+        // (digiCamControl) — byte-per-byte, tanpa resize/re-encode.
         const capturedPhotosRaw = localStorage.getItem("capturedPhotos");
         const rawPhotosRaw = localStorage.getItem("rawPhotos");
         const templatesRaw = localStorage.getItem(`templates_${canvasType}`);
@@ -364,33 +362,39 @@ function PrintContent() {
         const photosToSend = capturedPhotos.length > 0 ? capturedPhotos : rawPhotos;
         const template = templates.find((t: any) => t.id.toString() === templateId);
         const frames = template?.frames || [];
+        const originalPaths = readOriginalPaths();
 
-        let uploadCount = 0;
-        photosToSend.forEach((photo: string, index: number) => {
-          if (photo && frames[index] && uploadCount < 15) {
-            const photoBlob = dataUrlToBlob(photo);
-            formData.append(`photos[${uploadCount}][image]`, photoBlob, `photo_${index}.jpg`);
-            formData.append(`photos[${uploadCount}][frame_id]`, frames[index].id.toString());
-            uploadCount++;
-          }
-        });
+        const framePhotos: { index: number; frameId: string; display: Blob; original: { blob: Blob; filename: string } | null }[] = [];
+        for (let index = 0; index < photosToSend.length && framePhotos.length < 15; index++) {
+          const photo = photosToSend[index];
+          if (!photo || !frames[index]) continue;
+          framePhotos.push({
+            index,
+            frameId: frames[index].id.toString(),
+            display: dataUrlToBlob(photo),
+            original: await loadOriginalPhoto(originalPaths[index]),
+          });
+        }
+        const originalCount = framePhotos.filter((p) => p.original).length;
+        if (originalCount > 0) {
+          const totalMb = framePhotos.reduce((sum, p) => sum + (p.original?.blob.size || 0), 0) / 1024 / 1024;
+          console.log(`[Print] ${originalCount}/${framePhotos.length} foto memakai file asli kamera (${totalMb.toFixed(1)} MB)`);
+        }
 
-        // ── Tambahkan GIF / MP4 Slideshow ──
+        // ── GIF / MP4 Slideshow ──
         // Tunggu proses ffmpeg secara utuh untuk menjamin video pasti masuk.
         const gifBlob = await (gifPromiseRef.current ?? Promise.resolve(null));
-        if (gifBlob) {
-          // Kirim ke slot "gif" karena roambooth backend mengharapkan file ini di kolom gif_path
-          formData.append("gif", gifBlob, "final.mp4");
-        } else {
+        if (!gifBlob) {
           console.warn("[Print] GIF gagal dibuat — dilewati");
         }
 
         if (abortController.signal.aborted) throw new Error("Aborted beforehand");
 
-        // ── Tambahkan Video Live (converted to MP4 for iOS/Android compatibility) ──
+        // ── Video Live (converted to MP4 for iOS/Android compatibility) ──
+        let videoToUpload: Blob | null = null;
         const finalVideoBlob = await localforage.getItem<Blob>("finalLiveVideo");
         if (finalVideoBlob) {
-          let videoToUpload: Blob = finalVideoBlob;
+          videoToUpload = finalVideoBlob;
           
           if (finalVideoBlob.type.includes("webm") || !finalVideoBlob.type.includes("mp4")) {
             try {
@@ -411,14 +415,29 @@ function PrintContent() {
               videoToUpload = new Blob([finalVideoBlob], { type: "video/mp4" });
             }
           }
-          
-          formData.append("video", videoToUpload, "final.mp4");
         }
 
         if (abortController.signal.aborted) throw new Error("Aborted before XHR");
 
+        const buildForm = (useOriginals: boolean) => {
+          const formData = new FormData();
+          formData.append("transaction_id", dbTxId.toString());
+          formData.append("template_id", templateId);
+          formData.append("token_final_image", downloadToken);
+          formData.append("image", dataUrlToBlob(storedFinalImage), "final.jpg");
+          framePhotos.forEach((p, i) => {
+            const file = useOriginals && p.original ? p.original.blob : p.display;
+            formData.append(`photos[${i}][image]`, file, `photo_${p.index}.jpg`);
+            formData.append(`photos[${i}][frame_id]`, p.frameId);
+          });
+          // Kirim ke slot "gif" karena roambooth backend mengharapkan file ini di kolom gif_path
+          if (gifBlob) formData.append("gif", gifBlob, "final.mp4");
+          if (videoToUpload) formData.append("video", videoToUpload, "final.mp4");
+          return formData;
+        };
+
         // Use XMLHttpRequest for upload progress tracking
-        const { data, status } = await new Promise<any>((resolve, reject) => {
+        const sendForm = (formData: FormData) => new Promise<{ status: number; data: any }>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           activeXhrRef.current = xhr;
           xhr.open("POST", "/api/final-images");
@@ -428,13 +447,27 @@ function PrintContent() {
             }
           };
           xhr.onload = () => {
-            try { resolve({ data: JSON.parse(xhr.responseText), status: xhr.status }); }
-            catch { reject(new Error("Invalid response")); }
+            let data: any = null;
+            try { data = JSON.parse(xhr.responseText); } catch { /* bukan JSON, mis. 413 dari web server */ }
+            resolve({ data, status: xhr.status });
           };
           xhr.onerror = () => reject(new Error("Upload failed"));
           xhr.onabort = () => reject(new Error("Upload aborted forcefully"));
           xhr.send(formData);
         });
+
+        let { data, status } = await sendForm(buildForm(originalCount > 0));
+
+        // Server menolak file asli (batas ukuran upload) → ulangi dengan foto
+        // versi tampilan, persis seperti sebelum fitur file asli ada.
+        if (originalCount > 0 && isRejectedUpload(status)) {
+          console.warn(`[Print] Server menolak file asli (HTTP ${status}). Mengulang dengan foto versi tampilan...`);
+          if (abortController.signal.aborted) throw new Error("Aborted before retry");
+          setUploadProgress(0);
+          ({ data, status } = await sendForm(buildForm(false)));
+        }
+
+        if (data === null) throw new Error("Invalid response");
 
         if (data.success || status === 200 || status === 201) {
           setFinalImageDbId(data?.data?.id || 0);
@@ -479,9 +512,14 @@ function PrintContent() {
       const template = templates.find((t: any) => t.id.toString() === templateId);
       const frames = template?.frames || [];
 
+      // Path file asli kamera ikut disimpan agar upload ulang tetap mengirim
+      // file asli (folder sesi kamera disimpan 7 hari). imageBase64 tetap ada
+      // sebagai cadangan bila file asli tidak bisa dibaca/ditolak server.
+      const originalPaths = readOriginalPaths();
+
       let offlineCount = 0;
       const payloadPhotos = photosToSend.map((photo: string, index: number) => {
-         return { imageBase64: photo, frame_id: frames[index]?.id?.toString() }
+         return { imageBase64: photo, frame_id: frames[index]?.id?.toString(), originalPath: originalPaths[index] || null }
       }).filter((p: any) => {
          if (p.imageBase64 && p.frame_id && offlineCount < 15) {
              offlineCount++;
@@ -734,7 +772,8 @@ function PrintContent() {
       "transactionDbId",
       "transactionId",
       "session_expiry",
-      "order_id"
+      "order_id",
+      ORIGINAL_PATHS_KEY
     ];
     
     sessionKeys.forEach(key => localStorage.removeItem(key));

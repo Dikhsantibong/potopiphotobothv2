@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('camera', {
   getFrame: () => ipcRenderer.invoke('camera:getFrame'),
   getLastCaptured: () => ipcRenderer.invoke('camera:getLastCaptured'),
   downloadPhoto: (filename) => ipcRenderer.invoke('camera:downloadPhoto', filename),
+  // File JPEG asli resolusi penuh (untuk upload ke server, tanpa re-encode)
+  readOriginalPhoto: (filePath) => ipcRenderer.invoke('camera:readOriginalPhoto', filePath),
 
   // Toggle provider
   getProvider: () => ipcRenderer.invoke('camera:getProvider'),

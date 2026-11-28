@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
+import { loadOriginalPhoto, isRejectedUpload } from "./originalPhotos";
 
 // Helper to convert base64 dataurl to blob
 function dataUrlToBlob(dataUrl: string): Blob {
@@ -174,30 +175,17 @@ export default function BackgroundUploader() {
        return "success"; 
     }
 
-    const formData = new FormData();
-    formData.append("transaction_id", task.transaction_id);
-    formData.append("template_id", task.template_id);
-    formData.append("token_final_image", task.token_final_image);
-    
-    // Jika finalImage disimpan sebagai obj (url) atau string (b64)
-    formData.append("image", dataUrlToBlob(task.finalImageBase64), "final.jpg");
-
-    // Foto per frame
-    let uploadCount = 0;
-    if (task.photos && Array.isArray(task.photos)) {
-      task.photos.forEach((photo: any, index: number) => {
-        if (photo.imageBase64 && photo.frame_id && uploadCount < 15) {
-          const photoBlob = dataUrlToBlob(photo.imageBase64);
-          formData.append(`photos[${uploadCount}][image]`, photoBlob, `photo_${uploadCount}.jpg`);
-          formData.append(`photos[${uploadCount}][frame_id]`, photo.frame_id);
-          uploadCount++;
-        }
-      });
-    }
+    // File asli kamera per foto (antrean baru menyimpan originalPath; antrean
+    // lama tidak punya → null → perilaku lama sepenuhnya).
+    const originals = await Promise.all(
+      (Array.isArray(task.photos) ? task.photos : []).map((photo: any) => loadOriginalPhoto(photo?.originalPath))
+    );
+    const hasOriginals = originals.some(Boolean);
 
     // Video 
+    let videoToUpload: Blob | null = null;
     if (task.videoBlob) {
-      let videoToUpload: Blob = task.videoBlob;
+      videoToUpload = task.videoBlob;
       
       // Handle fallback form MP4 Convert logic in case the blob is raw webm locally
       if (task.videoBlob.type.includes("webm") || !task.videoBlob.type.includes("mp4")) {
@@ -218,43 +206,88 @@ export default function BackgroundUploader() {
           videoToUpload = new Blob([task.videoBlob], { type: "video/mp4" });
         }
       }
-      formData.append("video", videoToUpload, "final.mp4");
     }
 
-    // GIF (antrean lama tidak punya field ini — dilewati begitu saja)
-    if (task.gifBlob instanceof Blob) {
-      formData.append("gif", task.gifBlob, "final.gif");
-    }
+    const buildForm = (useOriginals: boolean) => {
+      const formData = new FormData();
+      formData.append("transaction_id", task.transaction_id);
+      formData.append("template_id", task.template_id);
+      formData.append("token_final_image", task.token_final_image);
+      
+      // Jika finalImage disimpan sebagai obj (url) atau string (b64)
+      formData.append("image", dataUrlToBlob(task.finalImageBase64), "final.jpg");
 
-    return new Promise<"success" | "network_error" | "server_error">((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/final-images");
-      xhr.onload = () => {
-        try {
-          const res = JSON.parse(xhr.responseText);
-          // If 200/201 (success) OR 422 (Validation Error/Duplicate), we must drop from queue to prevent infinite loop
-          if (res.success || xhr.status === 200 || xhr.status === 201 || xhr.status === 422) {
-             if (xhr.status === 422) {
-                console.warn(`[BackgroundUploader] Backend returned 422 (Duplicate or Invalid). Dropping task to end loop.`);
-             }
-             resolve("success");
-          } else {
-             console.error(`[BackgroundUploader] Upload failed with Status ${xhr.status}:`, res);
-             if (xhr.status >= 500) resolve("server_error");
-             else resolve("network_error");
+      // Foto per frame
+      let uploadCount = 0;
+      if (task.photos && Array.isArray(task.photos)) {
+        task.photos.forEach((photo: any, index: number) => {
+          if (photo.imageBase64 && photo.frame_id && uploadCount < 15) {
+            const original = useOriginals ? originals[index] : null;
+            const photoBlob = original ? original.blob : dataUrlToBlob(photo.imageBase64);
+            formData.append(`photos[${uploadCount}][image]`, photoBlob, `photo_${uploadCount}.jpg`);
+            formData.append(`photos[${uploadCount}][frame_id]`, photo.frame_id);
+            uploadCount++;
           }
-        } catch (e) {
-          console.error(`[BackgroundUploader] Invalid JSON response`, xhr.responseText);
-          if (xhr.status >= 500) resolve("server_error");
-          else resolve("network_error");
-        }
-      };
-      xhr.onerror = () => resolve("network_error");
-      // Timeout 60 detik untuk mencegah nyangkut
-      xhr.timeout = 60000;
-      xhr.ontimeout = () => resolve("network_error");
-      xhr.send(formData);
-    });
+        });
+      }
+
+      if (videoToUpload) formData.append("video", videoToUpload, "final.mp4");
+
+      // GIF (antrean lama tidak punya field ini — dilewati begitu saja)
+      if (task.gifBlob instanceof Blob) {
+        formData.append("gif", task.gifBlob, "final.gif");
+      }
+      return formData;
+    };
+
+    // originalAttempt: percobaan dengan file asli. Bila server menolak karena
+    // ukuran (413/422) atau upload kelamaan, hasilnya "rejected" dan langsung
+    // diulang dengan foto versi tampilan — 422 TIDAK membuang tugas di sini.
+    const send = (formData: FormData, timeoutMs: number, originalAttempt: boolean) =>
+      new Promise<"success" | "network_error" | "server_error" | "rejected">((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/final-images");
+        xhr.onload = () => {
+          if (originalAttempt && isRejectedUpload(xhr.status)) {
+            resolve("rejected");
+            return;
+          }
+          try {
+            const res = JSON.parse(xhr.responseText);
+            // If 200/201 (success) OR 422 (Validation Error/Duplicate), we must drop from queue to prevent infinite loop
+            if (res.success || xhr.status === 200 || xhr.status === 201 || xhr.status === 422) {
+               if (xhr.status === 422) {
+                  console.warn(`[BackgroundUploader] Backend returned 422 (Duplicate or Invalid). Dropping task to end loop.`);
+               }
+               resolve("success");
+            } else {
+               console.error(`[BackgroundUploader] Upload failed with Status ${xhr.status}:`, res);
+               if (xhr.status >= 500) resolve("server_error");
+               else resolve("network_error");
+            }
+          } catch (e) {
+            console.error(`[BackgroundUploader] Invalid JSON response`, xhr.responseText);
+            if (xhr.status >= 500) resolve("server_error");
+            else resolve("network_error");
+          }
+        };
+        xhr.onerror = () => resolve("network_error");
+        // Timeout untuk mencegah nyangkut
+        xhr.timeout = timeoutMs;
+        xhr.ontimeout = () => resolve(originalAttempt ? "rejected" : "network_error");
+        xhr.send(formData);
+      });
+
+    if (hasOriginals) {
+      // File asli lebih besar — beri waktu lebih panjang (3 menit).
+      const result = await send(buildForm(true), 180000, true);
+      if (result !== "rejected") return result;
+      console.warn(`[BackgroundUploader] File asli untuk ${task.id} ditolak/terlalu lama. Mengulang dengan foto versi tampilan...`);
+    }
+
+    // Timeout 60 detik seperti sebelumnya
+    const fallback = await send(buildForm(false), 60000, false);
+    return fallback === "rejected" ? "network_error" : fallback;
   };
 
   return null;

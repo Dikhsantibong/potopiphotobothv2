@@ -4,8 +4,12 @@
  * Renderer (Next.js) TIDAK pernah melakukan HTTP request ke digiCamControl.
  * Semua lewat channel di bawah ini → CameraProviderManager → provider aktif.
  */
+const fs = require('fs');
 const path = require('path');
 const { CameraProviderManager } = require('./CameraProviderManager');
+
+/** Batas aman ukuran satu file asli yang boleh dibaca renderer untuk diunggah. */
+const MAX_ORIGINAL_BYTES = 80 * 1024 * 1024;
 
 /**
  * Lebar maksimum foto yang dikirim ke renderer.
@@ -207,9 +211,15 @@ function registerCameraIpc({ ipcMain, getWindow, sessionRoot }) {
   ipcMain.handle('camera:getStatus', () => manager.getStatus());
   ipcMain.handle('camera:startLiveView', () => manager.startLiveView());
   ipcMain.handle('camera:stopLiveView', () => manager.stopLiveView());
+  // File asli kamera yang pernah dikirim ke renderer pada sesi aplikasi ini.
+  // Hanya path di sini (atau di dalam folder sesi) yang boleh dibaca ulang
+  // lewat camera:readOriginalPhoto.
+  const servedOriginals = new Set();
+
   function packPhoto(res, started, label) {
     if (!res || !res.ok || !res.buffer) return res;
     const { buffer, ...rest } = res;
+    if (rest.filePath) servedOriginals.add(path.resolve(rest.filePath));
     const jpeg = toDisplayJpeg(buffer);
     console.log(
       `[Camera] ${label} selesai dalam ${Date.now() - started}ms ` +
@@ -238,6 +248,32 @@ function registerCameraIpc({ ipcMain, getWindow, sessionRoot }) {
   ipcMain.handle('camera:collectPhoto', async () => {
     const started = Date.now();
     return packPhoto(await manager.collectPhoto(), started, 'Ambil file');
+  });
+
+  // File JPEG asli dari kamera (resolusi penuh, byte-per-byte apa adanya)
+  // untuk diunggah ke server. Foto yang dipakai tampilan/render tetap versi
+  // 1920 px dari toDisplayJpeg — yang ini khusus upload, tanpa re-encode.
+  ipcMain.handle('camera:readOriginalPhoto', async (_e, filePath) => {
+    try {
+      if (typeof filePath !== 'string' || !filePath) return { ok: false, error: 'Path file kosong' };
+      const resolved = path.resolve(filePath);
+      const root = path.resolve(sessionRoot) + path.sep;
+      const insideSessionRoot = resolved.toLowerCase().startsWith(root.toLowerCase());
+      if (!servedOriginals.has(resolved) && !insideSessionRoot) {
+        return { ok: false, error: 'File di luar folder sesi kamera' };
+      }
+      if (!/\.jpe?g$/i.test(resolved)) return { ok: false, error: 'Bukan file JPEG' };
+
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile() || stat.size === 0) return { ok: false, error: 'File asli tidak ditemukan' };
+      if (stat.size > MAX_ORIGINAL_BYTES) return { ok: false, error: 'File asli terlalu besar' };
+
+      const data = await fs.promises.readFile(resolved);
+      if (data[0] !== 0xff || data[1] !== 0xd8) return { ok: false, error: 'File bukan JPEG yang valid' };
+      return { ok: true, data, filename: path.basename(resolved), size: data.length };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
 
   ipcMain.handle('camera:getShutterCommand', () => manager.getShutterCommand());

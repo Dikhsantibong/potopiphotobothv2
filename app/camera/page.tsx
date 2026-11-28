@@ -12,6 +12,8 @@ import { Mochiy_Pop_One } from "next/font/google";
 
 import { useCamera } from "../hooks/useCamera";
 
+import { ORIGINAL_PATHS_KEY, readOriginalPaths } from "../components/originalPhotos";
+
 
 
 const mochiyPopOne = Mochiy_Pop_One({
@@ -99,6 +101,11 @@ function CameraContent() {
   const [photos, setPhotos] = useState<(string | null)[]>(Array(totalFrames).fill(null));
 
   const [videos, setVideos] = useState<(Blob | null)[]>(Array(totalFrames).fill(null));
+
+  // Path file asli kamera (digiCamControl) per frame. Dipakai saat upload agar
+  // server menerima file asli resolusi penuh, bukan versi 1920 px. null = tidak
+  // ada file asli (webcam / pengambilan gagal).
+  const originalPathsRef = useRef<(string | null)[]>(Array(totalFrames).fill(null));
 
   const recorderRef = useRef<MediaRecorder | null>(null);
 
@@ -226,7 +233,15 @@ function CameraContent() {
 
         const parsedRaw = JSON.parse(storedRaw);
 
-        if (Array.isArray(parsedRaw) && parsedRaw.length === totalFrames) setPhotos(parsedRaw);
+        if (Array.isArray(parsedRaw) && parsedRaw.length === totalFrames) {
+
+          setPhotos(parsedRaw);
+
+          const storedPaths = readOriginalPaths();
+
+          if (storedPaths.length === totalFrames) originalPathsRef.current = storedPaths;
+
+        }
 
       }
 
@@ -631,6 +646,9 @@ function CameraContent() {
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.95);
 
+    // Webcam tidak menghasilkan file asli — frame ini sendiri adalah aslinya.
+    originalPathsRef.current[currentFrame] = null;
+
     setPhotos((prev) => {
 
       const u = [...prev];
@@ -1025,6 +1043,9 @@ function CameraContent() {
 
     const generation = ++captureGenRef.current[frameIndex];
 
+    // File asli jepretan sebelumnya di frame ini tidak berlaku lagi.
+    originalPathsRef.current[frameIndex] = null;
+
 
 
     // 1. Momen jepret — satu request, tanpa persiapan apa pun. Persiapan sudah
@@ -1128,6 +1149,8 @@ function CameraContent() {
         photosRef.current = [...photosRef.current];
 
         photosRef.current[frameIndex] = processed;
+
+        originalPathsRef.current[frameIndex] = res.filePath || null;
 
         setPhotos(photosRef.current);
 
@@ -1265,6 +1288,8 @@ function CameraContent() {
 
       localStorage.setItem("capturedPhotos", JSON.stringify(finalPhotos));
 
+      localStorage.setItem(ORIGINAL_PATHS_KEY, JSON.stringify(originalPathsRef.current));
+
       await localforage.setItem("liveVideos", videosRef.current);
 
       router.push(`/render?kanvas=${canvasType}&template=${templateId}&time=${timeLeft}`);
@@ -1304,6 +1329,8 @@ function CameraContent() {
     photosRef.current = [...photosRef.current];
 
     photosRef.current[currentFrame] = null;
+
+    originalPathsRef.current[currentFrame] = null;
 
     setPhotos(photosRef.current);
 
@@ -2096,6 +2123,8 @@ function CameraContent() {
                   localStorage.removeItem("frameEdits");
 
                   localStorage.removeItem("capturedPhotos");
+
+                  localStorage.removeItem(ORIGINAL_PATHS_KEY);
 
                   router.push(`/template?kanvas=${canvasType}`); 
 
