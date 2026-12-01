@@ -506,8 +506,11 @@ class DigiCamControlService extends ICameraProvider {
    * Unduh satu file hasil capture. Mencoba /image/<filename> lalu jatuh ke
    * /preview.jpg, dan menolak JPEG yang belum selesai ditulis.
    */
-  async downloadPhoto(filename, { deadline = Date.now() + 8000 } = {}) {
+  async downloadPhoto(filename, { deadline = Date.now() + 8000, allowPreview = true } = {}) {
     const basename = filename ? path.basename(filename) : null;
+    // allowPreview=false: hanya file asli /image/<nama> yang diterima (dipakai
+    // untuk upload file asli) — tidak pernah jatuh ke /preview.jpg.
+    if (!basename && !allowPreview) return { ok: false, error: 'Nama file kamera tidak diketahui' };
     let lastError = 'Tidak ada respons';
     let imageAttempts = 0;
 
@@ -531,7 +534,7 @@ class DigiCamControlService extends ICameraProvider {
       // /preview.jpg hanya dipakai bila /image/<nama> memang tidak tersedia.
       // Dipakai terlalu dini, preview bisa mengembalikan foto SEBELUMNYA dan
       // menghasilkan frame duplikat di template.
-      if (!basename || imageAttempts >= 3) {
+      if (allowPreview && (!basename || imageAttempts >= 3)) {
         try {
           const res = await this._fetch(`/preview.jpg?t=${Date.now()}`, { timeout: 8000, raw: true });
           if (res.ok && isCompleteJpeg(res.buffer)) {
@@ -884,6 +887,10 @@ class DigiCamControlService extends ICameraProvider {
       // Jalur fallback tidak punya nama file dari kamera — buat nama sendiri.
       filename: downloaded.filename || (filename ? path.basename(filename) : `capture-${Date.now()}.jpg`),
       buffer: downloaded.buffer,
+      // 'disk' / 'image' = file asli kamera; 'preview' = pratinjau digiCamControl
+      // (jalur darurat). cameraFilename dipakai untuk mengambil ulang file asli.
+      source: downloaded.source,
+      cameraFilename: filename ? path.basename(filename) : null,
     };
 
     if (downloaded.alreadyOnDisk) {

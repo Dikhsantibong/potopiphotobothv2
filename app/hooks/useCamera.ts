@@ -58,7 +58,7 @@ interface CameraBridge {
   getLastCaptured: () => Promise<{ ok: boolean; filename: string | null }>;
   downloadPhoto: (filename: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   /** File JPEG asli kamera untuk diunggah apa adanya. Opsional: build lama tidak punya. */
-  readOriginalPhoto?: (filePath: string) => Promise<{ ok: boolean; data?: Uint8Array; filename?: string; size?: number; error?: string }>;
+  readOriginalPhoto?: (filePath: string) => Promise<{ ok: boolean; data?: Uint8Array; filename?: string; size?: number; isOriginal?: boolean; recovered?: boolean; error?: string }>;
   getProvider: () => Promise<CameraProvider>;
   setProvider: (name: CameraProvider) => Promise<CameraStatus & { ok: boolean; code?: string; rolledBackTo?: CameraProvider }>;
   onProviderChanged: (cb: (status: CameraStatus) => void) => void;

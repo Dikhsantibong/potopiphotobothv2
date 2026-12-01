@@ -22,7 +22,7 @@ export function readOriginalPaths(): (string | null)[] {
   }
 }
 
-export async function loadOriginalPhoto(filePath: string | null | undefined): Promise<{ blob: Blob; filename: string } | null> {
+export async function loadOriginalPhoto(filePath: string | null | undefined): Promise<{ blob: Blob; filename: string; isOriginal: boolean } | null> {
   if (!filePath) return null;
   const bridge = getCameraBridge();
   if (!bridge?.readOriginalPhoto) return null;
@@ -32,7 +32,13 @@ export async function loadOriginalPhoto(filePath: string | null | undefined): Pr
       console.warn("[OriginalPhoto] File asli tidak bisa dibaca, memakai foto versi tampilan:", res?.error);
       return null;
     }
-    return { blob: new Blob([res.data as BlobPart], { type: "image/jpeg" }), filename: res.filename || "original.jpg" };
+    // isOriginal=false: foto sesi ini terpaksa diambil dari pratinjau
+    // digiCamControl dan file aslinya belum bisa diambil ulang. File itu tetap
+    // yang terbaik yang tersedia (tidak lebih kecil dari versi tampilan).
+    const isOriginal = res.isOriginal !== false;
+    if (!isOriginal) console.warn("[OriginalPhoto] File asli kamera tidak tersedia, memakai pratinjau digiCamControl:", filePath);
+    else if (res.recovered) console.log("[OriginalPhoto] File asli berhasil diambil ulang dari kamera:", res.filename);
+    return { blob: new Blob([res.data as BlobPart], { type: "image/jpeg" }), filename: res.filename || "original.jpg", isOriginal };
   } catch (err) {
     console.warn("[OriginalPhoto] Gagal membaca file asli, memakai foto versi tampilan:", err);
     return null;

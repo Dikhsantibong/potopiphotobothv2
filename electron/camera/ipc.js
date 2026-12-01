@@ -215,17 +215,30 @@ function registerCameraIpc({ ipcMain, getWindow, sessionRoot }) {
   // Hanya path di sini (atau di dalam folder sesi) yang boleh dibaca ulang
   // lewat camera:readOriginalPhoto.
   const servedOriginals = new Set();
+  // Foto yang terpaksa diambil dari /preview.jpg (bukan file asli kamera):
+  // path → { cameraFilename, previewSize }. Saat upload, file aslinya diambil
+  // ulang dari digiCamControl bila memungkinkan.
+  const previewSourced = new Map();
 
   function packPhoto(res, started, label) {
     if (!res || !res.ok || !res.buffer) return res;
     const { buffer, ...rest } = res;
-    if (rest.filePath) servedOriginals.add(path.resolve(rest.filePath));
+    if (rest.filePath) {
+      const resolved = path.resolve(rest.filePath);
+      servedOriginals.add(resolved);
+      if (rest.source === 'preview') {
+        previewSourced.set(resolved, { cameraFilename: rest.cameraFilename || null, previewSize: buffer.length });
+      }
+    }
     const jpeg = toDisplayJpeg(buffer);
     console.log(
       `[Camera] ${label} selesai dalam ${Date.now() - started}ms ` +
       `(${(buffer.length / 1024 / 1024).toFixed(1)} MB → ${(jpeg.length / 1024).toFixed(0)} KB` +
-      `${jpeg === buffer ? ', file asli' : ', EXIF dipertahankan'})`
+      `${jpeg === buffer ? ', file asli' : ', EXIF dipertahankan'}, sumber: ${rest.source || '-'})`
     );
+    if (rest.source === 'preview') {
+      console.warn(`[Camera] Foto diambil dari PRATINJAU digiCamControl (bukan file asli). File asli akan dicoba diambil ulang saat upload${rest.cameraFilename ? ` (${rest.cameraFilename})` : ' — nama file kamera tidak diketahui'}.`);
+    }
     return { ...rest, dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}` };
   }
 
@@ -270,7 +283,33 @@ function registerCameraIpc({ ipcMain, getWindow, sessionRoot }) {
 
       const data = await fs.promises.readFile(resolved);
       if (data[0] !== 0xff || data[1] !== 0xd8) return { ok: false, error: 'File bukan JPEG yang valid' };
-      return { ok: true, data, filename: path.basename(resolved), size: data.length };
+
+      const preview = previewSourced.get(resolved);
+      if (preview) {
+        // digiCamControl mungkin sudah menimpa file ini dengan file aslinya.
+        if (data.length !== preview.previewSize) {
+          previewSourced.delete(resolved);
+          return { ok: true, data, filename: path.basename(resolved), size: data.length, isOriginal: true };
+        }
+        // Ambil ulang file asli lewat nama file kamera, lalu simpan
+        // menggantikan pratinjau (tulis ke file sementara lalu rename).
+        if (preview.cameraFilename) {
+          const res = await manager.fetchOriginalFile(preview.cameraFilename);
+          const buf = res && res.ok ? res.buffer : null;
+          if (buf && buf.length > data.length && buf.length <= MAX_ORIGINAL_BYTES && buf[0] === 0xff && buf[1] === 0xd8) {
+            const tmp = `${resolved}.tmp-${Date.now()}`;
+            await fs.promises.writeFile(tmp, buf);
+            await fs.promises.rename(tmp, resolved);
+            previewSourced.delete(resolved);
+            console.log(`[Camera] File asli ${preview.cameraFilename} berhasil diambil ulang untuk upload (${(buf.length / 1024 / 1024).toFixed(1)} MB)`);
+            return { ok: true, data: buf, filename: path.basename(resolved), size: buf.length, isOriginal: true, recovered: true };
+          }
+          console.warn(`[Camera] File asli ${preview.cameraFilename} belum bisa diambil ulang: ${res?.error || 'ukuran tidak valid'}`);
+        }
+        return { ok: true, data, filename: path.basename(resolved), size: data.length, isOriginal: false };
+      }
+
+      return { ok: true, data, filename: path.basename(resolved), size: data.length, isOriginal: true };
     } catch (err) {
       return { ok: false, error: err.message };
     }

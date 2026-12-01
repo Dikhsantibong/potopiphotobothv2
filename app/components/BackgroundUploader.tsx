@@ -244,7 +244,7 @@ export default function BackgroundUploader() {
     // ukuran (413/422) atau upload kelamaan, hasilnya "rejected" dan langsung
     // diulang dengan foto versi tampilan — 422 TIDAK membuang tugas di sini.
     const send = (formData: FormData, timeoutMs: number, originalAttempt: boolean) =>
-      new Promise<"success" | "network_error" | "server_error" | "rejected">((resolve) => {
+      new Promise<"success" | "network_error" | "server_error" | "rejected" | "timeout">((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/final-images");
         xhr.onload = () => {
@@ -274,20 +274,38 @@ export default function BackgroundUploader() {
         xhr.onerror = () => resolve("network_error");
         // Timeout untuk mencegah nyangkut
         xhr.timeout = timeoutMs;
-        xhr.ontimeout = () => resolve(originalAttempt ? "rejected" : "network_error");
+        xhr.ontimeout = () => resolve(originalAttempt ? "timeout" : "network_error");
         xhr.send(formData);
       });
 
     if (hasOriginals) {
-      // File asli lebih besar — beri waktu lebih panjang (3 menit).
-      const result = await send(buildForm(true), 180000, true);
-      if (result !== "rejected") return result;
-      console.warn(`[BackgroundUploader] File asli untuk ${task.id} ditolak/terlalu lama. Mengulang dengan foto versi tampilan...`);
+      // File asli lebih besar — batas waktu mengikuti ukuran (minimal 3 menit,
+      // dihitung untuk jaringan paling lambat ±64 KB/detik).
+      const originalBytes = originals.reduce((sum: number, o: { blob: Blob } | null) => sum + (o?.blob.size || 0), 0);
+      const timeoutMs = Math.max(180000, Math.ceil(originalBytes / (64 * 1024)) * 1000);
+      const result = await send(buildForm(true), timeoutMs, true);
+
+      if (result === "timeout") {
+        // Habis waktu biasanya karena jaringan lambat, bukan ditolak server.
+        // Coba lagi nanti TETAP dengan file asli; baru setelah 3 kali gagal
+        // memakai foto versi tampilan agar transaksi pasti masuk.
+        task.original_timeouts = (task.original_timeouts || 0) + 1;
+        if (task.original_timeouts < 3) {
+          console.warn(`[BackgroundUploader] Upload file asli ${task.id} habis waktu (${task.original_timeouts}/3). Dicoba lagi nanti dengan file asli.`);
+          if (task.id) await localforage.setItem(task.id, task);
+          return "network_error";
+        }
+        console.warn(`[BackgroundUploader] Upload file asli ${task.id} habis waktu 3 kali. Memakai foto versi tampilan...`);
+      } else if (result !== "rejected") {
+        return result;
+      } else {
+        console.warn(`[BackgroundUploader] Server menolak file asli untuk ${task.id} (batas ukuran/validasi). Mengulang dengan foto versi tampilan...`);
+      }
     }
 
     // Timeout 60 detik seperti sebelumnya
     const fallback = await send(buildForm(false), 60000, false);
-    return fallback === "rejected" ? "network_error" : fallback;
+    return fallback === "rejected" || fallback === "timeout" ? "network_error" : fallback;
   };
 
   return null;

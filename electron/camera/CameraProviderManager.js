@@ -406,6 +406,24 @@ class CameraProviderManager {
     }
   }
 
+  /**
+   * Unduh FILE ASLI kamera (Buffer mentah) berdasarkan nama file — tanpa
+   * jatuh ke /preview.jpg. Dipakai saat upload untuk mengganti foto yang dulu
+   * terpaksa diambil dari pratinjau.
+   */
+  async fetchOriginalFile(filename) {
+    if (!this.provider || typeof this.provider.downloadPhoto !== 'function') {
+      return { ok: false, error: 'Provider tidak mendukung unduhan file asli' };
+    }
+    try {
+      const res = await this.provider.downloadPhoto(filename, { allowPreview: false, deadline: Date.now() + 8000 });
+      if (res && res.ok && res.buffer && res.source === 'image') return { ok: true, buffer: res.buffer };
+      return { ok: false, error: res?.error || 'File asli tidak tersedia' };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   async downloadPhoto(filename) {
     if (!this.provider) return { ok: false, error: 'Provider belum diinisialisasi' };
     try {

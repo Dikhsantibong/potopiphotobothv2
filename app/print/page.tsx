@@ -364,7 +364,7 @@ function PrintContent() {
         const frames = template?.frames || [];
         const originalPaths = readOriginalPaths();
 
-        const framePhotos: { index: number; frameId: string; display: Blob; original: { blob: Blob; filename: string } | null }[] = [];
+        const framePhotos: { index: number; frameId: string; display: Blob; original: { blob: Blob; filename: string; isOriginal: boolean } | null }[] = [];
         for (let index = 0; index < photosToSend.length && framePhotos.length < 15; index++) {
           const photo = photosToSend[index];
           if (!photo || !frames[index]) continue;
@@ -378,7 +378,8 @@ function PrintContent() {
         const originalCount = framePhotos.filter((p) => p.original).length;
         if (originalCount > 0) {
           const totalMb = framePhotos.reduce((sum, p) => sum + (p.original?.blob.size || 0), 0) / 1024 / 1024;
-          console.log(`[Print] ${originalCount}/${framePhotos.length} foto memakai file asli kamera (${totalMb.toFixed(1)} MB)`);
+          const trueOriginals = framePhotos.filter((p) => p.original?.isOriginal).length;
+          console.log(`[Print] ${originalCount}/${framePhotos.length} foto memakai file dari kamera (${totalMb.toFixed(1)} MB; ${trueOriginals} file asli, ${originalCount - trueOriginals} pratinjau)`);
         }
 
         // ── GIF / MP4 Slideshow ──
