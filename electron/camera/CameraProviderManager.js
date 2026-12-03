@@ -375,6 +375,23 @@ class CameraProviderManager {
   }
 
   /** Ambil file hasil jepretan setelah shutter jatuh. */
+  /** Selamatkan file asli jepretan yang dulu gagal diambil (lihat provider.recoverPhoto). */
+  async recoverPhoto({ shutterAt, untilMs, cameraFilename } = {}) {
+    if (!this.provider || typeof this.provider.recoverPhoto !== 'function') {
+      return { ok: false, error: 'Provider tidak mendukung penyelamatan file asli' };
+    }
+    try {
+      return await this.provider.recoverPhoto({
+        sessionDir: this.currentSessionDir || this.sessionRoot,
+        shutterAt,
+        untilMs,
+        cameraFilename,
+      });
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
   async collectPhoto() {
     if (!this.provider) return { ok: false, error: 'Provider belum diinisialisasi' };
     if (typeof this.provider.collectPhoto !== 'function') {

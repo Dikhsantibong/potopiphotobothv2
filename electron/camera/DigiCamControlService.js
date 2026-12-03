@@ -743,12 +743,104 @@ class DigiCamControlService extends ICameraProvider {
    * lagi menggeser momen foto — hanya menunda tampilnya preview.
    */
   async collectPhoto(options = {}) {
+    // Waktu jepret yang sedang diambil filenya. Ikut dilaporkan ke renderer
+    // supaya bila pengambilan ini gagal, file aslinya masih bisa diselamatkan
+    // belakangan lewat recoverPhoto().
+    const shutterAt = this.lastShutterAt;
     const task = this._withCritical(() => this._doCollectPhoto(options));
     this._activeCollect = task;
     void task.finally(() => {
       if (this._activeCollect === task) this._activeCollect = null;
     });
-    return task;
+    const res = await task;
+    return res && typeof res === 'object' ? { ...res, shutterAt } : res;
+  }
+
+  /**
+   * Selamatkan file asli sebuah jepretan yang pengambilannya dulu gagal/habis
+   * waktu (frame itu terpaksa memakai potongan live view).
+   *
+   * 1. Folder sesi: file JPEG yang ditulis SESUDAH jepretan ini dan SEBELUM
+   *    jepretan berikutnya (shutterAt ≤ waktu file < untilMs). Batas atas ini
+   *    mencegah file milik jepretan lain ikut terpungut.
+   * 2. Nama file kamera (bila sempat terbaca dari lastcaptured): unduh
+   *    /image/<nama> — tidak pernah jatuh ke /preview.jpg.
+   */
+  async recoverPhoto({ sessionDir, shutterAt, untilMs, cameraFilename } = {}) {
+    const dir = sessionDir || this.sessionDir;
+    if (!shutterAt) return { ok: false, error: 'Waktu jepret tidak diketahui' };
+    const until = untilMs || Date.now();
+
+    const fromDisk = this._findPhotoInWindow(dir, shutterAt, until);
+    if (fromDisk) {
+      this._consumedFiles.add(fromDisk.filePath);
+      return { ok: true, provider: this.name, buffer: fromDisk.buffer, filename: fromDisk.filename, filePath: fromDisk.filePath, source: 'disk' };
+    }
+
+    if (cameraFilename) {
+      const basename = path.basename(cameraFilename);
+      const res = await this.downloadPhoto(basename, { allowPreview: false, deadline: Date.now() + 6000 });
+      if (res && res.ok && res.buffer && res.source === 'image') {
+        let filePath = null;
+        if (dir) {
+          const target = path.join(dir, basename);
+          // File dengan nama ini yang sudah dipakai frame lain bukan milik kita.
+          if (this._consumedFiles.has(target)) return { ok: false, error: 'File sudah dipakai frame lain' };
+          try {
+            fs.mkdirSync(dir, { recursive: true });
+            if (!fs.existsSync(target)) fs.writeFileSync(target, res.buffer);
+            filePath = target;
+            this._consumedFiles.add(target);
+          } catch {
+            /* foto tetap dipakai walau gagal disalin ke folder sesi */
+          }
+        }
+        return { ok: true, provider: this.name, buffer: res.buffer, filename: basename, filePath, source: 'image', cameraFilename: basename };
+      }
+    }
+
+    return { ok: false, error: 'File asli jepretan ini tidak ditemukan' };
+  }
+
+  /** File JPEG utuh paling awal di folder sesi dengan waktu tulis dalam [fromMs, untilMs). */
+  _findPhotoInWindow(dir, fromMs, untilMs) {
+    if (!dir) return null;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+
+    const candidates = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.jpe?g$/i.test(entry.name)) continue;
+      const filePath = path.join(dir, entry.name);
+      if (this._consumedFiles.has(filePath)) continue;
+      let stat;
+      try {
+        stat = fs.statSync(filePath);
+      } catch {
+        continue;
+      }
+      if (stat.size < 1024) continue;
+      // Toleransi kecil yang sama dengan _findPhotoOnDisk untuk selisih jam.
+      if (stat.mtimeMs < fromMs - 500 || stat.mtimeMs >= untilMs) continue;
+      candidates.push({ filePath, name: entry.name, mtimeMs: stat.mtimeMs });
+    }
+    candidates.sort((a, b) => a.mtimeMs - b.mtimeMs);
+
+    for (const c of candidates) {
+      let buffer;
+      try {
+        buffer = fs.readFileSync(c.filePath);
+      } catch {
+        continue;
+      }
+      if (!isCompleteJpeg(buffer)) continue;
+      return { buffer, filename: c.name, filePath: c.filePath };
+    }
+    return null;
   }
 
   async _doCollectPhoto({ sessionDir, timeoutMs = 12000, pollIntervalMs = 250 } = {}) {
@@ -868,7 +960,7 @@ class DigiCamControlService extends ICameraProvider {
     }
 
     if (!downloaded.ok) {
-      return { ok: false, code: 'DOWNLOAD_FAILED', error: downloaded.error };
+      return { ok: false, code: 'DOWNLOAD_FAILED', error: downloaded.error, cameraFilename: filename ? path.basename(filename) : null };
     }
 
     this.lastCaptureSignature = DigiCamControlService.signature(downloaded.buffer);

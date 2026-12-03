@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('camera', {
   downloadPhoto: (filename) => ipcRenderer.invoke('camera:downloadPhoto', filename),
   // File JPEG asli resolusi penuh (untuk upload ke server, tanpa re-encode)
   readOriginalPhoto: (filePath) => ipcRenderer.invoke('camera:readOriginalPhoto', filePath),
+  // Selamatkan file asli jepretan yang dulu gagal diambil (bukan potongan live view)
+  recoverPhoto: (args) => ipcRenderer.invoke('camera:recoverPhoto', args),
 
   // Toggle provider
   getProvider: () => ipcRenderer.invoke('camera:getProvider'),

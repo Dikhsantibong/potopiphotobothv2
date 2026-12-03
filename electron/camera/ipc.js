@@ -315,6 +315,16 @@ function registerCameraIpc({ ipcMain, getWindow, sessionRoot }) {
     }
   });
 
+  // Selamatkan file asli jepretan yang dulu gagal diambil. Hasilnya dikemas
+  // sama seperti collectPhoto: dataUrl versi tampilan + filePath file asli.
+  ipcMain.handle('camera:recoverPhoto', async (_e, args) => {
+    const started = Date.now();
+    const shutterAt = Number(args?.shutterAt) || 0;
+    const untilMs = Number(args?.untilMs) || 0;
+    const cameraFilename = typeof args?.cameraFilename === 'string' ? args.cameraFilename : null;
+    return packPhoto(await manager.recoverPhoto({ shutterAt, untilMs, cameraFilename }), started, 'Penyelamatan file asli');
+  });
+
   ipcMain.handle('camera:getShutterCommand', () => manager.getShutterCommand());
   ipcMain.handle('camera:setShutterCommand', (_e, value) => manager.setShutterCommand(value));
   ipcMain.handle('camera:getLastCaptured', () => manager.getLastCaptured());

@@ -10,7 +10,7 @@ import localforage from "localforage";
 
 import { Mochiy_Pop_One } from "next/font/google";
 
-import { useCamera } from "../hooks/useCamera";
+import { useCamera, getCameraBridge } from "../hooks/useCamera";
 
 import { ORIGINAL_PATHS_KEY, readOriginalPaths } from "../components/originalPhotos";
 
@@ -106,6 +106,15 @@ function CameraContent() {
   // server menerima file asli resolusi penuh, bukan versi 1920 px. null = tidak
   // ada file asli (webcam / pengambilan gagal).
   const originalPathsRef = useRef<(string | null)[]>(Array(totalFrames).fill(null));
+
+  // Frame yang file resolusi penuhnya gagal diambil sehingga sementara memakai
+  // potongan live view: waktu jepret + nama file kamera, untuk diselamatkan
+  // saat sesi selesai (recoverLowResFrames).
+  const lowResFramesRef = useRef<Record<number, { shutterAt: number; cameraFilename: string | null }>>({});
+
+  // Semua waktu jepret sesi ini, termasuk yang diulang. Dipakai sebagai batas
+  // jendela pencarian file supaya file jepretan lain tidak tertukar.
+  const shutterTimesRef = useRef<number[]>([]);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
 
@@ -649,6 +658,8 @@ function CameraContent() {
     // Webcam tidak menghasilkan file asli — frame ini sendiri adalah aslinya.
     originalPathsRef.current[currentFrame] = null;
 
+    delete lowResFramesRef.current[currentFrame];
+
     setPhotos((prev) => {
 
       const u = [...prev];
@@ -1046,6 +1057,8 @@ function CameraContent() {
     // File asli jepretan sebelumnya di frame ini tidak berlaku lagi.
     originalPathsRef.current[frameIndex] = null;
 
+    delete lowResFramesRef.current[frameIndex];
+
 
 
     // 1. Momen jepret — satu request, tanpa persiapan apa pun. Persiapan sudah
@@ -1104,6 +1117,8 @@ function CameraContent() {
 
       const res = await collectPhoto();
 
+      if (res?.shutterAt) shutterTimesRef.current.push(res.shutterAt);
+
 
 
       // Frame ini sudah di-retake atau diganti capture lain — abaikan hasilnya.
@@ -1113,6 +1128,17 @@ function CameraContent() {
 
 
       if (!res?.ok || !res.dataUrl) {
+
+        // File resolusi penuh gagal diambil: frame ini sementara memakai
+        // potongan live view. Catat jepretannya agar file aslinya bisa
+        // diselamatkan saat sesi selesai.
+        if (provisional && res?.shutterAt) {
+
+          lowResFramesRef.current[frameIndex] = { shutterAt: res.shutterAt, cameraFilename: res.cameraFilename || null };
+
+          console.warn(`[Camera] Frame ${frameIndex + 1}: file resolusi penuh gagal diambil (${res?.error || "-"}). Sementara memakai potongan live view; diselamatkan saat SELESAI.`);
+
+        }
 
         if (!provisional) {
 
@@ -1194,6 +1220,60 @@ function CameraContent() {
 
 
 
+  // Selamatkan file asli frame yang sementara memakai potongan live view.
+  // Bila gagal, frame tetap memakai foto yang ada — sama seperti sebelumnya.
+  const recoverLowResFrames = async () => {
+
+    const bridge = getCameraBridge();
+
+    if (!bridge?.recoverPhoto) return;
+
+    const times = [...shutterTimesRef.current].sort((a, b) => a - b);
+
+    for (const [key, info] of Object.entries(lowResFramesRef.current)) {
+
+      const frameIndex = Number(key);
+
+      // Batas atas = jepretan berikutnya (apa pun), agar file lain tidak terpungut.
+      // 0 = belum ada jepretan sesudahnya → main process memakai waktu sekarang.
+      const untilMs = times.find((t) => t > info.shutterAt) ?? 0;
+
+      try {
+
+        const res = await bridge.recoverPhoto({ shutterAt: info.shutterAt, untilMs, cameraFilename: info.cameraFilename });
+
+        if (!res?.ok || !res.dataUrl) {
+
+          console.warn(`[Camera] Frame ${frameIndex + 1}: file asli tidak bisa diselamatkan (${res?.error || "-"}). Tetap memakai potongan live view.`);
+
+          continue;
+
+        }
+
+        const processed = isMirrored ? await processProviderJpeg(res.dataUrl) : res.dataUrl;
+
+        photosRef.current = [...photosRef.current];
+
+        photosRef.current[frameIndex] = processed;
+
+        originalPathsRef.current[frameIndex] = res.filePath || null;
+
+        delete lowResFramesRef.current[frameIndex];
+
+        setPhotos(photosRef.current);
+
+        console.log(`[Camera] Frame ${frameIndex + 1}: file asli berhasil diselamatkan (sumber: ${res.source || "-"}).`);
+
+      } catch (e) {
+
+        console.warn(`[Camera] Frame ${frameIndex + 1}: penyelamatan file asli gagal:`, e);
+
+      }
+
+    }
+
+  };
+
   const handleNext = async () => {
 
     setShowPreview(false);
@@ -1225,6 +1305,18 @@ function CameraContent() {
       setWaitingForPhotos(true);
 
       await Promise.allSettled([...pendingCapturesRef.current.values()]);
+
+      setWaitingForPhotos(false);
+
+    }
+
+    // Frame yang masih memakai potongan live view: coba selamatkan file aslinya
+    // dulu, supaya render, cetak, dan upload memakai foto resolusi penuh.
+    if (allDone && !usesWebcam && Object.keys(lowResFramesRef.current).length > 0) {
+
+      setWaitingForPhotos(true);
+
+      await recoverLowResFrames();
 
       setWaitingForPhotos(false);
 
@@ -1331,6 +1423,8 @@ function CameraContent() {
     photosRef.current[currentFrame] = null;
 
     originalPathsRef.current[currentFrame] = null;
+
+    delete lowResFramesRef.current[currentFrame];
 
     setPhotos(photosRef.current);
 

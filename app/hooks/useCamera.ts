@@ -50,7 +50,9 @@ interface CameraBridge {
   capture: () => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string }>;
   armCapture: () => Promise<{ ok: boolean; error?: string }>;
   fireShutter: () => Promise<{ ok: boolean; command?: string; error?: string }>;
-  collectPhoto: () => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string }>;
+  collectPhoto: () => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string; shutterAt?: number; cameraFilename?: string | null }>;
+  /** Selamatkan file asli jepretan yang dulu gagal diambil. Opsional: build lama tidak punya. */
+  recoverPhoto?: (args: { shutterAt: number; untilMs?: number; cameraFilename?: string | null }) => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; source?: string; error?: string }>;
   getShutterCommand: () => Promise<string>;
   setShutterCommand: (value: string) => Promise<{ ok: boolean; value: string }>;
   /** code: 'BUSY' (operasi kritis jalan), 'ABORTED', 'LIVEVIEW_LOST', 'LIVEVIEW_INACTIVE' */
