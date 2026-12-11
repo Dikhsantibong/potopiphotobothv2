@@ -158,7 +158,9 @@ function RenderContent() {
         }
         setLoadingProgress(100);
 
-        setBaseImage(offCanvas.toDataURL("image/jpeg", 0.95));
+        // PNG (lossless): gambar dasar ini hanya perantara — foto akhir di-encode
+        // JPEG sekali saja di handleFinish, bukan dua kali (0.95 lalu 0.98).
+        setBaseImage(offCanvas.toDataURL("image/png"));
         setIsLoading(false);
 
         setTimeout(() => {

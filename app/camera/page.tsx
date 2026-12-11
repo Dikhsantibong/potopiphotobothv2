@@ -1342,6 +1342,12 @@ function CameraContent() {
 
         if (!raw) return null;
 
+        // Tanpa filter/penyesuaian: pakai foto apa adanya. Re-encode lewat
+        // canvas hanya menurunkan kualitas tanpa mengubah tampilan.
+        const edit = frameEdits[i];
+
+        if (!edit || (!edit.brightness && !edit.contrast && (!edit.activeFilter || edit.activeFilter === "normal"))) return raw;
+
         return new Promise<string>((resolve) => {
 
           const img = new Image();
