@@ -54,3 +54,24 @@ export async function loadOriginalPhoto(filePath: string | null | undefined): Pr
 export function isRejectedUpload(status: number): boolean {
   return status === 413 || status === 422;
 }
+
+export interface UploadQuality {
+  /** Foto akhir versi HD (false = versi standar). */
+  hd: boolean;
+  /** File asli kamera per frame (false = foto versi tampilan). */
+  originals: boolean;
+}
+
+/**
+ * Kualitas untuk percobaan berikutnya setelah server menolak. Bila Laravel
+ * menyebut field yang bermasalah, hanya bagian itu yang diturunkan; selain itu
+ * keduanya. Selalu turun, jadi pengulangan pasti berhenti.
+ */
+export function lowerUploadQuality(current: UploadQuality, response: unknown): UploadQuality {
+  const fields = Object.keys((response as { errors?: Record<string, unknown> } | null)?.errors || {});
+  const imageOnly = fields.length > 0 && fields.every((f) => f === "image");
+  const photosOnly = fields.length > 0 && fields.every((f) => f.startsWith("photos"));
+  if (imageOnly && current.hd) return { ...current, hd: false };
+  if (photosOnly && current.originals) return { ...current, originals: false };
+  return { hd: false, originals: false };
+}

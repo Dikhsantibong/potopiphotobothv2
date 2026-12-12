@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import localforage from "localforage";
 import { Mochiy_Pop_One } from "next/font/google";
+import { clearFinalImageHd, renderFinalImageHd, saveFinalImageHd, setHighQualitySmoothing } from "../components/finalImageHd";
 
 const mochiyPopOne = Mochiy_Pop_One({
   subsets: ["latin"],
@@ -92,6 +93,7 @@ function RenderContent() {
         const ctx = offCanvas.getContext("2d");
 
         if (!ctx) return;
+        setHighQualitySmoothing(ctx);
 
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, tw, th);
@@ -494,26 +496,59 @@ function RenderContent() {
         });
       }));
 
-      const finishStaticImage = () => {
+      // Stiker & coretan, dalam koordinat template.
+      const drawOverlay = (target: CanvasRenderingContext2D) => {
+        for (const { img, st } of stickerImages) {
+          if (img.src) {
+            target.save();
+            target.translate(st.x, st.y);
+            target.rotate((st.rotation * Math.PI) / 180);
+            target.scale(st.scale, st.scale);
+            const drawW = 300;
+            const drawH = (200 / img.width) * img.height;
+            target.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+            target.restore();
+          }
+        }
+        if (canvasRef.current) target.drawImage(canvasRef.current, 0, 0);
+      };
+
+      // Versi HD untuk upload & cetak. Tidak boleh menggagalkan atau menahan
+      // sesi: bila error atau terlalu lama, versi standar yang dipakai.
+      const buildHdVersion = async (standardDataUrl: string) => {
+        try {
+          if (templateObj?.template_path && !hasTemplateImg) return;
+          const blob = await Promise.race([
+            renderFinalImageHd({
+              width: dim.w,
+              height: dim.h,
+              frames,
+              templateImage: hasTemplateImg ? rawTemplateImg : null,
+              capturedPhotos: JSON.parse(localStorage.getItem("capturedPhotos") || "[]"),
+              rawPhotos: JSON.parse(localStorage.getItem("rawPhotos") || "[]"),
+              edits: JSON.parse(localStorage.getItem("frameEdits") || "{}"),
+              drawOverlay,
+              standardCanvas: finalCanvas,
+            }),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
+          ]);
+          if (blob) await saveFinalImageHd(standardDataUrl, blob);
+          else console.warn("[Render] Versi HD tidak dibuat, memakai foto akhir standar.");
+        } catch (hdErr) {
+          console.warn("[Render] Versi HD gagal dibuat, memakai foto akhir standar:", hdErr);
+        }
+      };
+
+      const finishStaticImage = async () => {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, dim.w, dim.h);
         ctx.drawImage(baseImg, 0, 0);
-        for (const { img, st } of stickerImages) {
-          if (img.src) {
-            ctx.save();
-            ctx.translate(st.x, st.y);
-            ctx.rotate((st.rotation * Math.PI) / 180);
-            ctx.scale(st.scale, st.scale);
-            const drawW = 300;
-            const drawH = (200 / img.width) * img.height;
-            ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-            ctx.restore();
-          }
-        }
-        if (canvasRef.current) ctx.drawImage(canvasRef.current, 0, 0);
+        drawOverlay(ctx);
 
         const finalRenderData = ctx.canvas.toDataURL("image/jpeg", 0.98);
         localStorage.setItem("finalRenderImage", finalRenderData);
+        await clearFinalImageHd();
+        await buildHdVersion(finalRenderData);
         router.push(`/print?kanvas=${canvasType}&template=${templateId}`);
       };
 
@@ -539,7 +574,7 @@ function RenderContent() {
           await localforage.setItem("finalLiveVideo", 
             finalBlob);
           videoElements.forEach(v => v.src && URL.revokeObjectURL(v.src));
-          finishStaticImage();
+          await finishStaticImage();
         };
 
         recorder.start();
@@ -636,7 +671,7 @@ function RenderContent() {
         };
         renderLoop();
       } else {
-        finishStaticImage();
+        await finishStaticImage();
       }
     } catch (err) {
       console.error(err);

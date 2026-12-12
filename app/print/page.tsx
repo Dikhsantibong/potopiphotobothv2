@@ -4,7 +4,8 @@ import React, { useState, useEffect, useCallback, useRef, Suspense } from "react
 import { useRouter, useSearchParams } from "next/navigation";
 import QRCode from "react-qr-code";
 import localforage from "localforage";
-import { ORIGINAL_PATHS_KEY, readOriginalPaths, loadOriginalPhoto, isRejectedUpload } from "../components/originalPhotos";
+import { ORIGINAL_PATHS_KEY, readOriginalPaths, loadOriginalPhoto, isRejectedUpload, lowerUploadQuality, type UploadQuality } from "../components/originalPhotos";
+import { blobToDataUrl, clearFinalImageHd, loadFinalImageHd } from "../components/finalImageHd";
 import { Mochiy_Pop_One } from "next/font/google";
 
 const mochiyPopOne = Mochiy_Pop_One({
@@ -420,14 +421,17 @@ function PrintContent() {
 
         if (abortController.signal.aborted) throw new Error("Aborted before XHR");
 
-        const buildForm = (useOriginals: boolean) => {
+        // Foto akhir HD (digabung dari file asli kamera); null = pakai versi standar.
+        const finalImageHd = await loadFinalImageHd(storedFinalImage);
+
+        const buildForm = (use: UploadQuality) => {
           const formData = new FormData();
           formData.append("transaction_id", dbTxId.toString());
           formData.append("template_id", templateId);
           formData.append("token_final_image", downloadToken);
-          formData.append("image", dataUrlToBlob(storedFinalImage), "final.jpg");
+          formData.append("image", use.hd && finalImageHd ? finalImageHd : dataUrlToBlob(storedFinalImage), "final.jpg");
           framePhotos.forEach((p, i) => {
-            const file = useOriginals && p.original ? p.original.blob : p.display;
+            const file = use.originals && p.original ? p.original.blob : p.display;
             formData.append(`photos[${i}][image]`, file, `photo_${p.index}.jpg`);
             formData.append(`photos[${i}][frame_id]`, p.frameId);
           });
@@ -457,15 +461,17 @@ function PrintContent() {
           xhr.send(formData);
         });
 
-        let { data, status } = await sendForm(buildForm(originalCount > 0));
+        let quality: UploadQuality = { hd: !!finalImageHd, originals: originalCount > 0 };
+        let { data, status } = await sendForm(buildForm(quality));
 
-        // Server menolak file asli (batas ukuran upload) → ulangi dengan foto
-        // versi tampilan, persis seperti sebelum fitur file asli ada.
-        if (originalCount > 0 && isRejectedUpload(status)) {
-          console.warn(`[Print] Server menolak file asli (HTTP ${status}). Mengulang dengan foto versi tampilan...`);
+        // Server menolak file besar (batas ukuran upload) → ulangi dengan versi
+        // lebih kecil, sampai persis seperti sebelum fitur file asli & HD ada.
+        while ((quality.hd || quality.originals) && isRejectedUpload(status)) {
+          quality = lowerUploadQuality(quality, data);
+          console.warn(`[Print] Server menolak file asli (HTTP ${status}). Mengulang: foto akhir ${quality.hd ? "HD" : "standar"}, foto per frame ${quality.originals ? "asli" : "versi tampilan"}...`);
           if (abortController.signal.aborted) throw new Error("Aborted before retry");
           setUploadProgress(0);
-          ({ data, status } = await sendForm(buildForm(false)));
+          ({ data, status } = await sendForm(buildForm(quality)));
         }
 
         if (data === null) throw new Error("Invalid response");
@@ -541,6 +547,7 @@ function PrintContent() {
         template_id: templateId,
         token_final_image: downloadToken,
         finalImageBase64: storedFinalImage,
+        finalImageHd: await loadFinalImageHd(storedFinalImage),
         photos: payloadPhotos,
         videoBlob: finalVideoBlob || null,
         gifBlob: finalGifBlob || null,
@@ -599,6 +606,11 @@ function PrintContent() {
       const finalPrice = isExtra ? Math.round(Number(rawPrintPrice)) : 0;
       const targetQty = customQty || printCopies;
 
+      // Cetak dari versi HD bila ada; rasio sama, jadi posisi cetak tidak berubah.
+      const standardImage = localStorage.getItem("finalRenderImage");
+      const hdImage = await loadFinalImageHd(standardImage);
+      const imageToPrint = hdImage ? await blobToDataUrl(hdImage).catch(() => standardImage) : standardImage;
+
       const response = await fetch(`/api/final-images/${dbId || 0}/print`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -607,7 +619,7 @@ function PrintContent() {
           print_quantity: isExtra ? targetQty : 1,
           printer_name: targetPrinter,
           printer_orientation: orientation,
-          image_data: localStorage.getItem("finalRenderImage"),
+          image_data: imageToPrint,
           copies: isExtra ? targetQty : 1,
           print_size: printSize
         }),
@@ -783,6 +795,7 @@ function PrintContent() {
     localforage.removeItem("liveVideos");
     localforage.removeItem("finalLiveVideo");
     localforage.removeItem("finalGif");
+    void clearFinalImageHd();
 
     router.push("/");
   };

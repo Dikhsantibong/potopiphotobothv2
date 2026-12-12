@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
-import { loadOriginalPhoto, isRejectedUpload } from "./originalPhotos";
+import { loadOriginalPhoto, isRejectedUpload, lowerUploadQuality, type UploadQuality } from "./originalPhotos";
 
 // Helper to convert base64 dataurl to blob
 function dataUrlToBlob(dataUrl: string): Blob {
@@ -181,6 +181,8 @@ export default function BackgroundUploader() {
       (Array.isArray(task.photos) ? task.photos : []).map((photo: any) => loadOriginalPhoto(photo?.originalPath))
     );
     const hasOriginals = originals.some(Boolean);
+    // Foto akhir HD (antrean lama tidak punya → versi standar).
+    const finalImageHd: Blob | null = task.finalImageHd instanceof Blob ? task.finalImageHd : null;
 
     // Video 
     let videoToUpload: Blob | null = null;
@@ -208,21 +210,21 @@ export default function BackgroundUploader() {
       }
     }
 
-    const buildForm = (useOriginals: boolean) => {
+    const buildForm = (use: UploadQuality) => {
       const formData = new FormData();
       formData.append("transaction_id", task.transaction_id);
       formData.append("template_id", task.template_id);
       formData.append("token_final_image", task.token_final_image);
       
       // Jika finalImage disimpan sebagai obj (url) atau string (b64)
-      formData.append("image", dataUrlToBlob(task.finalImageBase64), "final.jpg");
+      formData.append("image", use.hd && finalImageHd ? finalImageHd : dataUrlToBlob(task.finalImageBase64), "final.jpg");
 
       // Foto per frame
       let uploadCount = 0;
       if (task.photos && Array.isArray(task.photos)) {
         task.photos.forEach((photo: any, index: number) => {
           if (photo.imageBase64 && photo.frame_id && uploadCount < 15) {
-            const original = useOriginals ? originals[index] : null;
+            const original = use.originals ? originals[index] : null;
             const photoBlob = original ? original.blob : dataUrlToBlob(photo.imageBase64);
             formData.append(`photos[${uploadCount}][image]`, photoBlob, `photo_${uploadCount}.jpg`);
             formData.append(`photos[${uploadCount}][frame_id]`, photo.frame_id);
@@ -243,12 +245,14 @@ export default function BackgroundUploader() {
     // originalAttempt: percobaan dengan file asli. Bila server menolak karena
     // ukuran (413/422) atau upload kelamaan, hasilnya "rejected" dan langsung
     // diulang dengan foto versi tampilan — 422 TIDAK membuang tugas di sini.
+    let rejectedResponse: unknown = null;
     const send = (formData: FormData, timeoutMs: number, originalAttempt: boolean) =>
       new Promise<"success" | "network_error" | "server_error" | "rejected" | "timeout">((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/final-images");
         xhr.onload = () => {
           if (originalAttempt && isRejectedUpload(xhr.status)) {
+            try { rejectedResponse = JSON.parse(xhr.responseText); } catch { rejectedResponse = null; }
             resolve("rejected");
             return;
           }
@@ -278,12 +282,14 @@ export default function BackgroundUploader() {
         xhr.send(formData);
       });
 
-    if (hasOriginals) {
+    let quality: UploadQuality = { hd: !!finalImageHd, originals: hasOriginals };
+    while (quality.hd || quality.originals) {
       // File asli lebih besar — batas waktu mengikuti ukuran (minimal 3 menit,
       // dihitung untuk jaringan paling lambat ±64 KB/detik).
-      const originalBytes = originals.reduce((sum: number, o: { blob: Blob } | null) => sum + (o?.blob.size || 0), 0);
+      const originalBytes = (quality.hd ? finalImageHd?.size || 0 : 0)
+        + (quality.originals ? originals.reduce((sum: number, o: { blob: Blob } | null) => sum + (o?.blob.size || 0), 0) : 0);
       const timeoutMs = Math.max(180000, Math.ceil(originalBytes / (64 * 1024)) * 1000);
-      const result = await send(buildForm(true), timeoutMs, true);
+      const result = await send(buildForm(quality), timeoutMs, true);
 
       if (result === "timeout") {
         // Habis waktu biasanya karena jaringan lambat, bukan ditolak server.
@@ -296,15 +302,17 @@ export default function BackgroundUploader() {
           return "network_error";
         }
         console.warn(`[BackgroundUploader] Upload file asli ${task.id} habis waktu 3 kali. Memakai foto versi tampilan...`);
+        break;
       } else if (result !== "rejected") {
         return result;
       } else {
-        console.warn(`[BackgroundUploader] Server menolak file asli untuk ${task.id} (batas ukuran/validasi). Mengulang dengan foto versi tampilan...`);
+        quality = lowerUploadQuality(quality, rejectedResponse);
+        console.warn(`[BackgroundUploader] Server menolak file asli untuk ${task.id} (batas ukuran/validasi). Mengulang: foto akhir ${quality.hd ? "HD" : "standar"}, foto per frame ${quality.originals ? "asli" : "versi tampilan"}...`);
       }
     }
 
     // Timeout 60 detik seperti sebelumnya
-    const fallback = await send(buildForm(false), 60000, false);
+    const fallback = await send(buildForm({ hd: false, originals: false }), 60000, false);
     return fallback === "rejected" || fallback === "timeout" ? "network_error" : fallback;
   };
 

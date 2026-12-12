@@ -14,6 +14,8 @@ import { useCamera, getCameraBridge } from "../hooks/useCamera";
 
 import { ORIGINAL_PATHS_KEY, readOriginalPaths } from "../components/originalPhotos";
 
+import { buildFilterStyle } from "../components/finalImageHd";
+
 
 
 const mochiyPopOne = Mochiy_Pop_One({
@@ -1448,37 +1450,8 @@ function CameraContent() {
 
 
 
-  const getFilterStyle = (editState?: any) => {
-
-    const state = editState || currentEdit;
-
-    const b = 100 + state.brightness;
-
-    const c = 100 + state.contrast;
-
-    let extra = "";
-
-    switch (state.activeFilter) {
-
-      case "bw": extra = " grayscale(100%)"; break;
-
-      case "sepia": extra = " sepia(100%)"; break;
-
-      case "vintage": extra = " sepia(50%) contrast(90%) brightness(110%) hue-rotate(-10deg)"; break;
-
-      case "cinematic": extra = " contrast(120%) saturate(130%) brightness(95%)"; break;
-
-      case "portrait": extra = " brightness(110%) saturate(110%) contrast(95%)"; break;
-
-      case "vibrant": extra = " saturate(150%) contrast(110%)"; break;
-
-      case "fade": extra = " contrast(85%) brightness(110%) saturate(80%)"; break;
-
-    }
-
-    return `brightness(${b}%) contrast(${c}%)${extra}`;
-
-  };
+  // Rumus filter dipakai bersama dengan foto akhir HD agar hasilnya selalu sama.
+  const getFilterStyle = (editState?: any) => buildFilterStyle(editState || currentEdit);
 
 
 
